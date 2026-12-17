@@ -1,0 +1,38 @@
+[project]
+name = "prov"
+version = "1.0.0"
+description = "Provenance and research ledger for AI-assisted work"
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+requires-python = ">=3.12"
+dependencies = []
+
+[project.scripts]
+prov = "prov.cli:main"
+prov-hook = "prov.hook:main"
+
+[build-system]
+requires = ["uv_build>=0.9,<0.14"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = ["pytest>=8", "ruff>=0.8"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-q"
+
+[tool.ruff]
+line-length = 100
+src = ["src", "tests"]
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+ignore = ["SIM108", "SIM105"]
+
+[tool.ruff.lint.per-file-ignores]
+"src/prov/install.py" = ["E501"]  # embedded skill text
+"src/prov/reports/__init__.py" = ["E501"]  # report prose
+"tests/test_leak.py" = ["E501"]  # dense fixture data
+"tests/test_reports.py" = ["E501"]
