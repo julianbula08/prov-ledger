@@ -58,6 +58,7 @@ This records a baseline (existing files count as `pre-ledger`), installs git hoo
 | A claude.ai chat, a note, a derivation on paper | `prov note --kind chat --link <url> --me "…" --claude "…" "summary"` |
 | An experiment | `prov run --seed 3 --out "results/*.json" --tag paper -- uv run python exp.py` |
 | Hours, in a terminal, outside Claude Code | `prov hours add reading 1.5 --note "…"` or `prov hours suggest` |
+| A wrong entry, in a terminal, outside Claude Code | `prov amend <id> --set hours=2` to correct it, `prov void <id> --reason "…"` to cancel it |
 | Weekly | `prov backup`, the first time with `--remote <url>` of an existing private repository (you are reminded at session start after 7 days) |
 | Any time | `prov status`, `prov log`, `prov attr`, `prov verify` |
 
@@ -146,8 +147,8 @@ The tool errs against you on purpose, but not everywhere. Both directions are li
 
 ### The record itself
 
-- **`prov` runs as you, and so does Claude Code.** The checks that keep Claude from confirming decisions, amending entries or logging hours stop mistakes. They are not a security boundary: a shell command can bypass them (for example by unsetting Claude's environment variables), and anything with your user account can write to the log, the spool or the files under `state/` directly. What exists instead is a trace: every shell command Claude runs in a registered project is recorded, and `prov verify` lists those that mention a human-only action. That search is a simple text match; it can be evaded and it produces false alarms.
-- **Evidence entries** (`prov note`) can be amended without a terminal; decisions and hours cannot.
+- **`prov` runs as you, and so does Claude Code.** The checks that keep Claude from confirming decisions, amending or voiding entries or logging hours stop mistakes. They are not a security boundary: a shell command can bypass them (for example by unsetting Claude's environment variables), and anything with your user account can write to the log, the spool or the files under `state/` directly. What exists instead is a trace: every shell command Claude runs in a registered project is recorded, and `prov verify` lists those that mention a human-only action. That search is a simple text match; it can be evaded and it produces false alarms.
+- **Evidence entries** (`prov note`) can be amended or voided without a terminal; decisions and hours cannot.
 - **Changes while recording.** The hash chain detects changes to entries that are followed by others. Entries newer than the last anchor (the last recorded commit in any project, or the last backup) can be removed or replaced without detection.
 - **A complete rewrite.** Detected through the anchors: `prov verify` checks that every commit note still points into the log and that no backup commit changed earlier lines, and `prov backup` refuses to back up a log that no longer matches its last backup. `prov verify` does not notice a deleted commit note, a project registered under a wrong path (it then checks no anchors for it), or a backup repository whose history was rewritten and force-pushed. If you back up to a hosting service such as GitHub, the strongest evidence is the push history there, which you do not control after the fact. Back up often.
 - **Not in the chain:** `config/hours.toml`, `config/slices.toml` and `config/projects.toml` (they are in the backup history), and the files under `state/`. `state/` holds which Claude turns and tool calls are open and what the last snapshot could not see; these decide the actor of the next change and are not verifiable afterwards. The attribution cache in `state/` is used only for the `AI-Use:` commit trailer; the commit entry in the log and the git note are computed from the log itself, so they are the figures to trust if a trailer disagrees. Because of that, a commit takes longer as the log grows.
@@ -166,7 +167,7 @@ What the public report publishes on purpose: run tags, seeds given on the comman
 prov verify
 ```
 
-checks the hash chain, every stored object, every transcript chunk, the commit anchors in every registered project, and the whole backup history. It also rebuilds attribution from the log and drops the cache if it disagrees. Nothing in `prov` edits or deletes an entry. `prov amend <id> --set key=value` writes a new entry that supersedes the old one; recorded facts (prompts, tool calls, file changes, commits, runs) cannot be amended at all, and decisions and hours only by you in a terminal.
+checks the hash chain, every stored object, every transcript chunk, the commit anchors in every registered project, and the whole backup history. It also rebuilds attribution from the log and drops the cache if it disagrees. Nothing in `prov` edits or deletes an entry. `prov amend <id> --set key=value` writes a new entry that supersedes the old one; recorded facts (prompts, tool calls, file changes, commits, runs) cannot be amended at all, and decisions and hours only by you in a terminal. `prov void <id> --reason "…"` cancels a wrong entry under the same rules: it writes a void event with the time and the reason, and the entry no longer counts in totals and reports. The entry and all its amends stay in the log, and `prov log` shows them as `VOIDED` with the reason. `<id>` may be any version of an amended entry. A void cannot be undone.
 
 ## For other tools
 

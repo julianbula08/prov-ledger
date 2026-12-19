@@ -325,6 +325,7 @@ def cmd_log(args) -> int:
     from .store import short
 
     store = Store()
+    voided = store.voided()
     rows = [
         e
         for e in store.entries()
@@ -334,6 +335,9 @@ def cmd_log(args) -> int:
     ]
     for e in rows[-args.n :]:
         sup = " (supersedes " + short(e["supersedes"]) + ")" if e.get("supersedes") else ""
+        void = voided.get(e["id"])
+        if void:
+            sup += "  VOIDED: " + " ".join(void["body"]["reason"].split())
         print(f"{short(e['id'])}  {e['ts'][:19]}  {e['type']:<16} {_summary(e)}{sup}")
     return 0
 
@@ -377,6 +381,20 @@ def cmd_amend(args) -> int:
     except (KeyError, ValueError) as exc:
         raise SystemExit(f"amend refused: {exc}") from exc
     print(f"{short(entry['id'])} supersedes {short(entry['supersedes'])}; the original is kept")
+    return 0
+
+
+def cmd_void(args) -> int:
+    from . import backup
+    from .store import invocation_context, short
+
+    store = Store()
+    try:
+        entry = backup.void(store, args.id, args.reason, invocation_context())
+    except (KeyError, ValueError) as exc:
+        raise SystemExit(f"void refused: {exc.args[0]}") from exc
+    print(f"{short(entry['body']['entry_id'])} is voided ({short(entry['id'])}); "
+          "the original and its history are kept")  # fmt: skip
     return 0
 
 
@@ -655,6 +673,17 @@ def build_parser() -> argparse.ArgumentParser:
     s.add_argument("--set", action="append", metavar="KEY=VALUE")
     s.add_argument("--json")
     s.set_defaults(func=cmd_amend)
+
+    s = sub.add_parser(
+        "void",
+        help="cancel a wrong entry; it stays in the log but no longer counts",
+        description="Cancel a wrong entry. The entry and its amends stay in the log, marked "
+        "VOIDED in `prov log`, and no longer count in totals and reports. This cannot be "
+        f"undone. Hours and decisions can only be voided in {HUMAN_SHELL}.",
+    )
+    s.add_argument("id", help="id of the entry (any version of an amended entry)")
+    s.add_argument("--reason", required=True, help="why the entry is wrong")
+    s.set_defaults(func=cmd_void)
 
     s = sub.add_parser("cat", help="print a stored object (e.g. the diff of a dirty run)")
     s.add_argument("object")

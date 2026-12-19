@@ -25,7 +25,7 @@ from .store import ENTRY_TYPES, GENESIS, Store, entry_hash
 # Shell commands by Claude that touch human-only actions. Finding one does not prove
 # anything was forged; it tells a reader where to look.
 SUSPICIOUS = re.compile(
-    r"\bprov\s+(confirm|amend|hours\s+add)\b|env\s+-u\s+CLAUDE|unset\s+CLAUDE|CLAUDECODE="
+    r"\bprov\s+(confirm|amend|void|hours\s+add)\b|env\s+-u\s+CLAUDE|unset\s+CLAUDE|CLAUDECODE="
     r"|CLAUDE_CODE_SESSION_ID=|\bscript\b.*\bprov\b|context\s*=\s*[\"']tty"
     r"|\.local/share/prov/(log|objects|spool|HEAD)"
 )

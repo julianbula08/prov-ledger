@@ -240,3 +240,187 @@ def test_interrupted_spool_drain_does_not_chain_twice(store):
     store.append("evidence", {"n": 3})
     assert [e["body"]["n"] for e in store.entries()] == [1, 2, 3]
     assert verify(store).ok and not list(store.spool_dir.iterdir())
+
+
+@pytest.fixture
+def amended(store):
+    """An hours entry that counts, and a wrong one that was amended once."""
+    from prov import hours
+
+    hours.config_path(store).write_text("[items.Q1]\nplanned = 10\n")
+    hours.add(store, "Q1", 4, note="good", context="tty")
+    old = hours.add(store, "Q1", 2.5, note="wrong", context="tty")
+    return store, old, backup.amend(store, old["id"], {"hours": 0.5}, "tty")
+
+
+def log_bytes(store):
+    return b"".join(p.read_bytes() for p in store._log_files())
+
+
+@pytest.mark.parametrize("version", ["original", "amend"])
+def test_void_excludes_the_entry_and_keeps_its_history(amended, version):
+    from prov import hours
+    from prov.reports import private
+
+    store, old, new = amended
+    before = log_bytes(store)
+    assert hours.summary(store)["total_logged"] == 4.5
+    ref = old if version == "original" else new
+    event = backup.void(store, ref["id"][-8:], " logged by mistake ", "tty")
+    assert event["ts"] and event["supersedes"] == new["id"]
+    assert event["body"] == {
+        "kind": "voided", "entry_id": ref["id"], "reason": "logged by mistake"
+    }  # fmt: skip
+    assert hours.summary(store)["total_logged"] == 4
+    report = private.hours_report(store)
+    assert "good" in report and "wrong" not in report
+    after = log_bytes(store)
+    assert after.startswith(before) and after.count(b"\n") == before.count(b"\n") + 1
+    assert set(store.voided()) == {old["id"], new["id"]}
+    assert verify(store).ok
+
+
+def test_refused_voids_change_nothing(amended):
+    store, old, new = amended
+    prompt = store.append("prompt", {"text": "x"}, context="hook")
+
+    def refused(ref, reason, context, match, error=ValueError):
+        before = log_bytes(store)
+        with pytest.raises(error, match=match):
+            backup.void(store, ref, reason, context)
+        assert log_bytes(store) == before
+
+    refused("ffffffff", "r", "tty", "no entry matches", KeyError)
+    refused(old["id"], "  ", "tty", "reason is required")
+    refused(prompt["id"], "r", "tty", "cannot be voided")
+    for context in ("claude-session", "cli"):
+        refused(old["id"], "r", context, "only be voided by you")
+    event = backup.void(store, old["id"], "first", "tty")
+    refused(old["id"], "again", "tty", "already voided.*first")
+    refused(new["id"], "again", "tty", "already voided.*first")
+    refused(event["id"], "undo", "tty", "cannot be voided")
+    before = log_bytes(store)
+    for entry in (old, new):
+        with pytest.raises(ValueError, match="was voided"):
+            backup.amend(store, entry["id"], {"hours": 1}, "tty")
+    assert log_bytes(store) == before
+
+
+def test_cli_void(amended, capsys, monkeypatch):
+    from prov import cli
+
+    store, old, new = amended
+    ref = old["id"][-8:]
+    before = log_bytes(store)
+    with pytest.raises(SystemExit) as exc:
+        cli.main(["void", ref])
+    assert exc.value.code == 2 and "--reason" in capsys.readouterr().err
+    with pytest.raises(SystemExit, match="void refused: .*terminal"):
+        cli.main(["void", ref, "--reason", "r"])  # no terminal: a script, not a person
+    monkeypatch.setattr("prov.store.os.isatty", lambda fd: True)
+    with pytest.raises(SystemExit, match="void refused: no entry matches"):
+        cli.main(["void", "ffffffff", "--reason", "r"])
+    assert log_bytes(store) == before
+    assert cli.main(["void", ref, "--reason", "logged\nby mistake"]) == 0
+    with pytest.raises(SystemExit, match="void refused: already voided"):
+        cli.main(["void", ref, "--reason", "r"])
+    capsys.readouterr()
+    assert cli.main(["log", "--type", "hours"]) == 0
+    good, *wrong = capsys.readouterr().out.splitlines()
+    assert "VOIDED" not in good
+    assert len(wrong) == 2 and all(w.endswith("VOIDED: logged by mistake") for w in wrong)
+
+
+def test_voided_suggestion_is_offered_again(store, monkeypatch):
+    from prov import hours
+
+    activity = {("2026-11-15", "proj"): {"seconds": 3600.0, "sessions": {"s1"}}}
+    monkeypatch.setattr(hours, "session_activity", lambda store: activity)
+    covers = {"date": "2026-11-15", "project": "proj"}
+    entry = hours.add(store, "Q1", 1, context="tty", covers=covers)
+    assert hours.suggestions(store) == []
+    backup.void(store, entry["id"], "wrong ID", "tty")
+    assert len(hours.suggestions(store)) == 1
+
+
+def test_log_written_before_void_existed_still_loads(store):
+    """Literal lines in the format of 1.0.0, not written by the code under test."""
+    import json
+
+    from prov import hours
+    from prov.store import GENESIS, entry_hash
+
+    prev, lines = GENESIS, []
+    body = {"id": "Q1", "date": "2026-11-15", "note": "", "source": "manual", "covers": None}
+    for eid, amount, old in (("a" * 19, 2.5, None), ("b" * 19, 1.5, "a" * 19), ("c" * 19, 3, None)):
+        e = {"v": 1, "id": eid, "ts": "2026-11-15T10:00:00.000Z", "type": "hours", "project": None,
+             "session": None, "context": "tty", "body": {**body, "hours": amount},
+             "supersedes": old, "prev": prev}  # fmt: skip
+        e["hash"] = prev = entry_hash(e)
+        lines.append(json.dumps(e) + "\n")
+    (store.log_dir / "2026-11.jsonl").write_text("".join(lines))
+    assert hours.summary(store)["total_logged"] == 4.5 and store.voided() == {}
+    backup.void(store, "a" * 19, "wrong", "tty")
+    assert hours.summary(store)["total_logged"] == 3
+    assert not [p for p in verify(store).problems if "HEAD" not in p]
+
+
+def test_voided_decision_is_not_reported_as_confirmed(store):
+    from prov.reports import private
+
+    store.append("session_start", {}, project="proj", session="s1", context="hook")
+    decisions.add_draft(store, {"title": "t", "proposed_by": "claude"}, "proj", "s1")
+    keys = iter("y")
+    decisions.confirm_loop(store, key=lambda: next(keys), out=lambda s: None)
+    assert "confirmed |" in private.session_report(store, "s1")
+    backup.void(store, decisions.confirmed(store)[0]["id"], "wrong", "tty")
+    report = private.session_report(store, "s1")
+    assert "VOIDED |" in report and "confirmed |" not in report
+    assert decisions.confirmed(store) == [] and decisions.pending(store) == []
+
+
+def test_void_and_amend_see_entries_parked_in_the_spool(amended):
+    from prov import hours
+
+    store, old, new = amended
+    body = {**new["body"], "hours": 3}
+    with store.lock():  # an amend by 1.0.0 that was parked while the log was busy
+        parked = store.append("hours", body, context="tty", supersedes=new["id"], lock_timeout=0)
+    assert parked["spooled"]
+    with pytest.raises(ValueError, match="already superseded"):
+        backup.amend(store, new["id"], {"hours": 1}, "tty")
+    with store.lock():
+        body = {**body, "hours": 2}
+        last = store.append("hours", body, context="tty", supersedes=parked["id"], lock_timeout=0)
+    assert backup.void(store, old["id"], "wrong", "tty")["supersedes"] == last["id"]
+    assert hours.summary(store)["total_logged"] == 4
+    assert {old["id"], new["id"], parked["id"], last["id"]} == set(store.voided())
+
+
+def test_void_and_amend_fail_while_the_log_is_busy(amended):
+    store, old, new = amended
+    before = log_bytes(store)
+    store.lock_timeout = 0
+    with store.lock():
+        with pytest.raises(ValueError, match="busy; nothing was changed"):
+            backup.void(store, old["id"], "wrong", "tty")
+        with pytest.raises(ValueError, match="busy; nothing was changed"):
+            backup.amend(store, new["id"], {"hours": 1}, "tty")
+    assert log_bytes(store) == before and not list(store.spool_dir.iterdir())
+
+
+def test_void_refuses_a_forked_history_and_an_empty_id(amended):
+    from prov import hours
+
+    store, old, new = amended
+    with pytest.raises(KeyError, match="id is required"):
+        backup.void(store, "", "wrong", "tty")
+    fork = store.append("hours", {**old["body"], "hours": 1}, context="tty", supersedes=old["id"])
+    before = log_bytes(store)
+    with pytest.raises(ValueError, match="several current versions") as exc:
+        backup.void(store, old["id"], "wrong", "tty")
+    assert new["id"][-8:] in str(exc.value) and fork["id"][-8:] in str(exc.value)
+    assert log_bytes(store) == before
+    for version in (new, fork):
+        backup.void(store, version["id"], "wrong", "tty")
+    assert hours.summary(store)["total_logged"] == 4

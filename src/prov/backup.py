@@ -1,4 +1,4 @@
-"""Backup of the raw log to its own private git remote (R8) and `prov amend` (R9)."""
+"""Backup of the raw log to its own private git remote (R8), `prov amend` and `prov void` (R9)."""
 
 from __future__ import annotations
 
@@ -6,10 +6,10 @@ import subprocess
 import time
 
 from . import gitutil
-from .store import HUMAN_SHELL, Store
+from .store import HUMAN_SHELL, Store, short
 
-# Entry types a person may correct. Captured facts (prompts, tool calls,
-# transitions, commits, transcript chunks) cannot be amended at all.
+# Entry types a person may correct or void. Captured facts (prompts, tool calls,
+# transitions, commits, transcript chunks) cannot be amended or voided at all.
 AMENDABLE = {"evidence", "hours", "decision", "review", "loop_iteration"}
 HUMAN_ONLY = {"decision", "hours"}
 
@@ -187,11 +187,17 @@ def _validate(entry_type: str, body: dict, store: Store) -> None:
 
 def amend(store: Store, ref: str, changes: dict, context: str) -> dict:
     """Write a corrected copy of an entry that supersedes it. The original stays."""
+    return store.append_checked(lambda: _amendment(store, ref, changes, context))
+
+
+def _amendment(store: Store, ref: str, changes: dict, context: str) -> dict:
     old = store.find(ref)
     if old["type"] not in AMENDABLE:
         raise ValueError(f"{old['type']} entries are recorded facts and cannot be amended")
     if old["type"] in HUMAN_ONLY and context != "tty":
         raise ValueError(f"{old['type']} entries can only be amended by you in {HUMAN_SHELL}")
+    if old["id"] in store.voided():
+        raise ValueError("this entry was voided")
     superseded = {e["supersedes"] for e in store.entries() if e.get("supersedes")}
     if old["id"] in superseded:
         raise ValueError("this entry was already superseded; amend the newest version")
@@ -210,7 +216,45 @@ def amend(store: Store, ref: str, changes: dict, context: str) -> dict:
         from .decisions import normalize
 
         body = {**body, **normalize(body)}
-    return store.append(
-        old["type"], body, project=old.get("project"), session=old.get("session"),
-        context=context, supersedes=old["id"],
-    )  # fmt: skip
+    return {
+        "type": old["type"], "body": body, "project": old.get("project"),
+        "session": old.get("session"), "context": context, "supersedes": old["id"],
+    }  # fmt: skip
+
+
+def void(store: Store, ref: str, reason: str, context: str) -> dict:
+    """Cancel an entry with a void event that supersedes its newest version, so it no
+    longer counts. The original and its amends stay. `ref` may name any version."""
+    return store.append_checked(lambda: _void_event(store, ref, reason, context))
+
+
+def _void_event(store: Store, ref: str, reason: str, context: str) -> dict:
+    old = store.find(ref)
+    if old["type"] not in AMENDABLE:
+        raise ValueError(f"{old['type']} entries cannot be voided")
+    if old["type"] in HUMAN_ONLY and context != "tty":
+        raise ValueError(f"{old['type']} entries can only be voided by you in {HUMAN_SHELL}")
+    if not reason.strip():
+        raise ValueError("a reason is required")
+    done = store.voided().get(old["id"])
+    if done:
+        raise ValueError(f"already voided on {done['ts'][:10]}: {done['body']['reason']}")
+    newer: dict[str, list[str]] = {}
+    for e in store.entries():
+        if e.get("supersedes"):
+            newer.setdefault(e["supersedes"], []).append(e["id"])
+    newest, todo = [], [old["id"]]
+    while todo:
+        eid = todo.pop()
+        todo += newer.get(eid, [])
+        if eid not in newer:
+            newest.append(eid)
+    if len(newest) > 1:  # two amends of one version, possible in logs written by 1.0.0
+        ids = ", ".join(sorted(short(i) for i in newest))
+        raise ValueError(f"this entry has several current versions; void each by its id: {ids}")
+    return {
+        "type": "annotation",
+        "body": {"kind": "voided", "entry_id": old["id"], "reason": reason.strip()},
+        "project": old.get("project"), "session": old.get("session"),
+        "context": context, "supersedes": newest[0],
+    }  # fmt: skip

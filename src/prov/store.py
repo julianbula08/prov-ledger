@@ -11,7 +11,8 @@ Layout under the data directory (``PROV_HOME`` or ``~/.local/share/prov``)::
     state/              rebuildable caches (not evidence, not backed up)
 
 Nothing in this module edits or removes a log line. Corrections are new
-entries whose ``supersedes`` field names the entry they replace.
+entries whose ``supersedes`` field names the entry they replace. A void is an
+``annotation`` of kind ``voided`` that supersedes an entry without replacing it.
 """
 
 from __future__ import annotations
@@ -25,7 +26,7 @@ import re
 import secrets
 import time
 import zlib
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from datetime import UTC, datetime
 from pathlib import Path
 
@@ -289,6 +290,34 @@ class Store:
             tail = f.read().decode("utf-8", "replace")
         return set(re.findall(r'"id":"([0-9a-f]+)"', tail))
 
+    def _partial(
+        self,
+        type: str,
+        body: dict,
+        *,
+        project: str | None = None,
+        session: str | None = None,
+        context: str | None = None,
+        supersedes: str | None = None,
+        entry_id: str | None = None,
+    ) -> dict:
+        if type not in ENTRY_TYPES:
+            raise ValueError(f"unknown entry type: {type}")
+        context = context or invocation_context()
+        if context not in CONTEXTS:
+            raise ValueError(f"unknown context: {context}")
+        return {
+            "v": SCHEMA_VERSION,
+            "id": entry_id or new_id(),
+            "ts": now_iso(),
+            "type": type,
+            "project": project,
+            "session": session,
+            "context": context,
+            "body": body,
+            "supersedes": supersedes,
+        }
+
     def append(
         self,
         type: str,
@@ -301,23 +330,9 @@ class Store:
         entry_id: str | None = None,
         lock_timeout: float | None = None,
     ) -> dict:
-        if type not in ENTRY_TYPES:
-            raise ValueError(f"unknown entry type: {type}")
-        context = context or invocation_context()
-        if context not in CONTEXTS:
-            raise ValueError(f"unknown context: {context}")
+        partial = self._partial(type, body, project=project, session=session, context=context,
+                                supersedes=supersedes, entry_id=entry_id)  # fmt: skip
         self.ensure()
-        partial = {
-            "v": SCHEMA_VERSION,
-            "id": entry_id or new_id(),
-            "ts": now_iso(),
-            "type": type,
-            "project": project,
-            "session": session,
-            "context": context,
-            "body": body,
-            "supersedes": supersedes,
-        }
         try:
             with self.lock(timeout=self.lock_timeout if lock_timeout is None else lock_timeout):
                 self._drain_spool()
@@ -328,6 +343,20 @@ class Store:
             tmp.write_text(json.dumps(partial, ensure_ascii=False))
             os.replace(tmp, self.spool_dir / f"{partial['id']}.json")
             return {**partial, "spooled": True}
+
+    def append_checked(self, build: Callable[[], dict]) -> dict:
+        """Append the entry whose `append` arguments `build` returns, or nothing if it raises.
+
+        `build` runs under the lock with the spool drained, so what it checks still holds
+        when the entry is chained. The entry is never parked: a busy ledger is an error.
+        """
+        self.ensure()
+        try:
+            with self.lock(timeout=self.lock_timeout):
+                self._drain_spool()
+                return self._chain(self._partial(**build()))
+        except LockTimeout:
+            raise ValueError("the ledger is busy; nothing was changed, try again") from None
 
     # ---- reading ---------------------------------------------------------
     def entries(self) -> Iterator[dict]:
@@ -358,8 +387,26 @@ class Store:
         superseded = {e["supersedes"] for e in self.entries() if e.get("supersedes")}
         return [e for e in all_entries if e["id"] not in superseded]
 
+    def voided(self) -> dict[str, dict]:
+        """Void event by entry id, for every version of every voided entry."""
+        older, voids = {}, []
+        for e in self.entries():
+            if e.get("supersedes"):
+                older[e["id"]] = e["supersedes"]
+            if e["type"] == "annotation" and e["body"].get("kind") == "voided":
+                voids.append(e)
+        out: dict[str, dict] = {}
+        for void in voids:
+            eid = older.get(void["id"])
+            while eid and eid not in out:
+                out[eid] = void
+                eid = older.get(eid)
+        return out
+
     def find(self, ref: str) -> dict:
         """Find an entry by full id or by a unique suffix (the short id)."""
+        if not ref:
+            raise KeyError("an entry id is required")
         matches = [e for e in self.entries() if e["id"] == ref or e["id"].endswith(ref)]
         if not matches:
             raise KeyError(f"no entry matches {ref!r}")

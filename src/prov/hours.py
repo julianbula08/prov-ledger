@@ -114,8 +114,8 @@ def suggestions(store: Store) -> list[dict]:
     """Days with session activity that no confirmed hours entry covers yet."""
     covered = {
         (h["body"]["covers"]["date"], h["body"]["covers"]["project"])
-        for h in store.entries()
-        if h["type"] == "hours" and h["body"].get("covers")
+        for h in logged(store)
+        if h["body"].get("covers")
     }
     out = []
     for (day, project), slot in sorted(session_activity(store).items()):

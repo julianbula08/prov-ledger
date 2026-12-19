@@ -186,11 +186,12 @@ def _integrity(store: Store) -> str:
     hits = suspicious_commands(store)
     flagged = (
         "No recorded shell command by Claude mentions a human-only action (confirming "
-        "decisions, amending entries, logging hours). This is a text search over the "
+        "decisions, amending or voiding entries, logging hours). This is a text search over the "
         "recorded commands, not a proof."
         if not hits
         else f"{len(hits)} shell command(s) by Claude mention a human-only action (confirming "
-        "decisions, amending entries, logging hours); `prov verify` lists them for inspection."
+        "decisions, amending or voiding entries, logging hours); `prov verify` lists them for "
+        "inspection."
     )
     return (
         f"The record is an append-only log of {rep.entries} entries. Each entry contains the "
@@ -526,13 +527,16 @@ def session_report(store: Store, ref: str | None) -> str:
         "",
     ]
     superseded = {e["supersedes"] for e in store.entries() if e.get("supersedes")}
+    voided = store.voided()
     rows = []
     for e in mine:
         if e["type"] == "decision_draft":
             state = "superseded" if e["id"] in superseded else "DRAFT (unconfirmed)"
             rows.append([e["type"], short(e["id"]), e["body"]["title"], state])
         elif e["type"] == "decision":
-            rows.append([e["type"], short(e["id"]), e["body"]["title"], "confirmed"])
+            state = "superseded" if e["id"] in superseded else "confirmed"
+            state = "VOIDED" if e["id"] in voided else state
+            rows.append([e["type"], short(e["id"]), e["body"]["title"], state])
         elif e["type"] == "run":
             rows.append([e["type"], short(e["id"]), " ".join(e["body"]["command"])[:80],
                          f"exit {e['body']['exit_code']}"])  # fmt: skip
